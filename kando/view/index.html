@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Kan Do! Board</title>
+<!--
+  Kan Do! shared board viewer.
+
+  A shared link looks like  .../kando/view/#<shareID>  ("#dev-<shareID>" for
+  links made by development builds). The part after # never leaves the
+  browser. This page reads the board's read-only copy from Kan Do!'s CloudKit
+  public database (record type "SharedBoard", record name = shareID) using
+  CloudKit Web Services, and draws it. Nothing is written and no sign-in is
+  needed.
+-->
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #F4F1EA;
+    --row: #FBF9F4;
+    --text: #3A3A3A;
+    --muted: #7A7670;
+    --accent: #C0533F;
+    --line: rgba(0, 0, 0, 0.12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #1E1E1C;
+      --row: #2E2E2B;
+      --text: #D8D4CC;
+      --muted: #9A958C;
+      --accent: #E88A76;
+      --line: rgba(255, 255, 255, 0.14);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-text-size-adjust: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  header.top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 16px 10px;
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+  .dot {
+    width: 14px; height: 14px; border-radius: 50%; flex: none;
+    box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.3);
+  }
+  header.top h1 { font-size: 1.25rem; margin: 0; line-height: 1.2; overflow-wrap: anywhere; }
+  header.top .badge {
+    margin-left: auto; flex: none;
+    font-size: 0.75rem; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px;
+  }
+  nav.boards {
+    display: flex; gap: 8px; overflow-x: auto; padding: 0 16px 10px;
+    scrollbar-width: none;
+  }
+  nav.boards::-webkit-scrollbar { display: none; }
+  nav.boards button {
+    display: flex; align-items: center; gap: 7px; flex: none;
+    font: inherit; font-weight: 600; color: var(--text);
+    background: var(--row); border: 1px solid var(--line); border-radius: 999px;
+    padding: 6px 12px; cursor: pointer;
+  }
+  nav.boards button[aria-selected="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
+  nav.boards .dot { width: 11px; height: 11px; }
+
+  main { flex: 1; position: relative; display: flex; flex-direction: column; min-height: 0; }
+  .board-bg { position: absolute; inset: 0; pointer-events: none; }
+  .board-title { position: relative; font-size: 1rem; margin: 4px 16px 0; color: var(--muted); }
+  .lists {
+    position: relative; flex: 1;
+    display: flex; align-items: flex-start; gap: 16px;
+    overflow-x: auto; padding: 16px;
+    scroll-snap-type: x mandatory;
+  }
+  .list {
+    flex: none; width: 300px; max-width: calc(100vw - 48px);
+    border-radius: 18px; padding: 12px;
+    scroll-snap-align: start;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .list > h2 {
+    font-size: 1rem; margin: 2px 4px 0; display: flex; gap: 8px; align-items: baseline;
+  }
+  .list > h2 .count { font-size: 0.8rem; font-weight: 600; opacity: 0.7; }
+  .card {
+    border-radius: 12px; padding: 12px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, var(--shadow, 0.16));
+  }
+  .card h3 { font-size: 0.97rem; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .notes { margin-top: 6px; font-size: 0.87rem; overflow-wrap: anywhere; }
+  .notes > * + * { margin-top: 8px; }
+  .notes p, .notes h4, .notes h5, .notes h6, .notes blockquote, .notes pre, .notes ul { margin: 0; }
+  .notes h4 { font-size: 1.05rem; }
+  .notes h5 { font-size: 0.95rem; }
+  .notes h6 { font-size: 0.9rem; }
+  .notes ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .notes li { display: flex; gap: 6px; align-items: baseline; }
+  .notes li .mark { flex: none; min-width: 14px; text-align: center; font-variant-numeric: tabular-nums; }
+  .notes li .mark.num { min-width: 18px; text-align: right; }
+  .notes li.done .text { text-decoration: line-through; opacity: 0.6; }
+  .notes .box {
+    display: inline-block; width: 13px; height: 13px; border: 1.5px solid currentColor;
+    border-radius: 3px; position: relative; top: 2px;
+  }
+  .notes .box.checked { background: currentColor; }
+  .notes .box.checked::after {
+    content: ""; position: absolute; left: 3.5px; top: 0.5px; width: 3px; height: 7px;
+    border: solid var(--checkmark, #fff); border-width: 0 2px 2px 0; transform: rotate(45deg);
+  }
+  .notes blockquote { border-left: 3px solid currentColor; padding-left: 9px; font-style: italic; opacity: 0.85; }
+  .notes pre, .notes code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; }
+  .notes pre { background: rgba(127, 127, 127, 0.16); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; }
+  .notes code { background: rgba(127, 127, 127, 0.16); border-radius: 4px; padding: 0 3px; }
+  .notes pre code { background: none; padding: 0; }
+  .notes hr { border: 0; border-top: 1px solid currentColor; opacity: 0.3; margin: 10px 0; }
+  .notes a { color: inherit; text-decoration: underline; }
+  .notes .table-wrap { overflow-x: auto; }
+  .notes table { border-collapse: collapse; font-size: 0.95em; }
+  .notes th, .notes td { border: 1px solid rgba(127, 127, 127, 0.35); padding: 4px 7px; vertical-align: top; }
+  .notes th { background: rgba(127, 127, 127, 0.14); }
+  .due {
+    display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; margin-right: 6px;
+    font-size: 0.72rem; font-weight: 700; border-radius: 999px; padding: 2px 8px;
+    background: rgba(127, 127, 127, 0.18);
+  }
+  .due.overdue { background: #D93025; color: #fff; }
+  .empty-list { font-size: 0.85rem; opacity: 0.7; padding: 2px 4px 4px; }
+
+  footer {
+    font-size: 0.78rem; color: var(--muted); text-align: center;
+    padding: 8px 16px max(12px, env(safe-area-inset-bottom));
+  }
+  footer a { color: inherit; }
+  .message {
+    margin: auto; max-width: 420px; padding: 40px 24px; text-align: center;
+  }
+  .message h1 { font-size: 1.3rem; margin: 0 0 8px; }
+  .message p { color: var(--muted); margin: 0; }
+  .spinner {
+    width: 28px; height: 28px; margin: 0 auto 14px; border-radius: 50%;
+    border: 3px solid var(--line); border-top-color: var(--accent);
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+</style>
+</head>
+<body>
+<div id="app" style="display:contents">
+  <div class="message"><div class="spinner"></div><p>Loading board…</p></div>
+</div>
+
+<script>
+"use strict";
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+const CONTAINER = "iCloud.com.spudarino.kando";
+// CloudKit Web Services API tokens (CloudKit Console ▸ Tokens & Keys), one per
+// environment. They only allow reading public data, which is what shared
+// boards are. Links from TestFlight and App Store builds use production;
+// links from Debug builds start with "dev-" and use development.
+const API_TOKENS = {
+  development: "8361808cfeaf60f6c7559b44c4db2a91d5d258000f1647732ec833909f332832",
+  production: "28779b680b4872bb19b30990adef6b33a99ec17f88239c9c7116face8a006088",
+};
+// How often an open page checks for changes. Busy boards are checked every
+// minute; boards nobody has changed in a while are checked less often. Each
+// check asks only whether the board changed, and downloads it only if it has.
+// Nothing is checked while the page is hidden (another tab, a locked phone).
+const REFRESH_STEPS = [
+  { quietFor: 15 * 60, every: 60 },       // changed in the last 15 minutes
+  { quietFor: 2 * 3600, every: 2 * 60 },  // changed in the last 2 hours
+  { quietFor: Infinity, every: 5 * 60 },  // quiet for longer
+];
+
+// ---------------------------------------------------------------------------
+// Colors (mirrors the app's KanColor.swift)
+// ---------------------------------------------------------------------------
+
+const INK = hexRGB("#1C1B1A");
+const WHITE = { r: 1, g: 1, b: 1 };
+const dark = matchMedia("(prefers-color-scheme: dark)");
+
+function hexRGB(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return { r: ((n >> 16) & 255) / 255, g: ((n >> 8) & 255) / 255, b: (n & 255) / 255 };
+}
+function mix(a, b, t) { // a blended toward b by t
+  return { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t };
+}
+function over(top, alpha, under) { return mix(under, top, alpha); }
+function luminance(c) {
+  const f = v => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+  return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+}
+function contrast(a, b) {
+  const x = luminance(a), y = luminance(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+function css(c, alpha = 1) {
+  const v = x => Math.round(Math.min(1, Math.max(0, x)) * 255);
+  return `rgba(${v(c.r)}, ${v(c.g)}, ${v(c.b)}, ${alpha})`;
+}
+function themeColor(name) {
+  return hexRGB(getComputedStyle(document.documentElement).getPropertyValue(name).trim());
+}
+/** A fill's colors as shown: dimmed a little in dark mode, like the app. */
+function stops(fill) {
+  return (fill && fill.colors || []).map(hexRGB).filter(Boolean)
+    .map(c => (dark.matches ? mix(c, { r: 0, g: 0, b: 0 }, 0.22) : c));
+}
+const DIRECTIONS = ["to bottom right", "to bottom", "to right", "to top right"];
+
+/**
+ * A see-through layer: its CSS background and the colors that can show
+ * through it (each of its colors over each of the colors beneath).
+ */
+function layer(fill, opacity, beneath, plain) {
+  let colors = stops(fill);
+  if (colors.length === 0) colors = plain ? [plain] : [];
+  if (colors.length === 0) return { background: "transparent", seen: beneath };
+  const background = colors.length === 1
+    ? css(colors[0], opacity)
+    : `linear-gradient(${DIRECTIONS[fill.direction] || DIRECTIONS[0]}, ${colors.map(c => css(c, opacity)).join(", ")})`;
+  const seen = [];
+  for (const under of beneath) for (const c of colors) seen.push(over(c, opacity, under));
+  return { background, seen: seen.slice(0, 27) };
+}
+/** Near-black or white, whichever reads better on the worst of the colors. */
+function textColor(seen) {
+  const worst = t => Math.min(...seen.map(c => contrast(c, t)));
+  return worst(INK) >= worst(WHITE) ? INK : WHITE;
+}
+
+// ---------------------------------------------------------------------------
+// Markdown (mirrors the app's Markdown.swift, so notes look the same)
+// ---------------------------------------------------------------------------
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+
+/** Bold, italic, strikethrough, code and links. Everything is escaped first. */
+function inline(text) {
+  // Code and link addresses are set aside first, so the bold and italic
+  // rules below can't change what's inside them.
+  const codes = [], hrefs = [];
+  let s = esc(text).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
+    const href = url.replace(/&amp;/g, "&");
+    if (!/^(https?:|mailto:)/i.test(href)) return m;
+    hrefs.push(esc(href));
+    return `<a href="\u0001${hrefs.length - 1}\u0001" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+  s = s.replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_, a, b) => `<strong>${a || b}</strong>`)
+       .replace(/(^|[^*])\*(?!\s)(.+?)\*(?!\*)/g, (_, pre, a) => `${pre}<em>${a}</em>`)
+       .replace(/(^|[^\w])_(?!\s)(.+?)_(?!\w)/g, (_, pre, a) => `${pre}<em>${a}</em>`)
+       .replace(/~~(.+?)~~/g, "<del>$1</del>")
+       .replace(/\n/g, "<br>");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`)
+          .replace(/\u0001(\d+)\u0001/g, (_, i) => hrefs[+i]);
+}
+
+function listItem(line, number) {
+  let width = 0;
+  for (const ch of line) { if (ch === " ") width += 1; else if (ch === "\t") width += 4; else break; }
+  const body = line.trim();
+  let marker, rest;
+  let m = /^[-*+] (.*)$/.exec(body);
+  if (m) { marker = { type: "bullet" }; rest = m[1]; }
+  else {
+    m = /^(\d{1,9})[.)] (.*)$/.exec(body);
+    if (!m) return null;
+    marker = { type: "number", value: parseInt(m[1], 10) }; rest = m[2];
+  }
+  rest = rest.replace(/^ +/, "");
+  if (marker.type === "bullet") {
+    const t = /^\[( |x|X)\](?: +|$)(.*)$/.exec(rest);
+    if (t) { marker = { type: "task", done: t[1] !== " " }; rest = t[2]; }
+  }
+  return { indent: width, marker, text: rest, line: number };
+}
+function nest(items) {
+  const widths = [];
+  for (const item of items) {
+    const w = item.indent;
+    while (widths.length > 1 && w < widths[widths.length - 1]) widths.pop();
+    if (widths.length === 0) widths.push(w);
+    else if (w > widths[widths.length - 1]) widths.push(w);
+    else if (w < widths[widths.length - 1]) widths[widths.length - 1] = w;
+    item.indent = widths.length - 1;
+  }
+  const next = {};
+  for (const item of items) {
+    for (const k of Object.keys(next)) if (+k > item.indent) delete next[k];
+    if (item.marker.type === "number") {
+      const v = next[item.indent] ?? item.marker.value;
+      item.marker.value = v; next[item.indent] = v + 1;
+    } else delete next[item.indent];
+  }
+  return items;
+}
+function cells(row) {
+  let r = row.trim();
+  if (r.startsWith("|")) r = r.slice(1);
+  if (r.endsWith("|") && !r.endsWith("\\|")) r = r.slice(0, -1);
+  const out = []; let cell = "", escd = false;
+  for (const ch of r) {
+    if (escd) { cell += ch === "|" ? "|" : "\\" + ch; escd = false; }
+    else if (ch === "\\") escd = true;
+    else if (ch === "|") { out.push(cell.trim()); cell = ""; }
+    else cell += ch;
+  }
+  if (escd) cell += "\\";
+  out.push(cell.trim());
+  return out;
+}
+function separator(line) {
+  const t = line.trim();
+  if (!t.includes("-") || !(t.includes("|") || t.startsWith(":") || t.startsWith("-"))) return null;
+  const out = [];
+  for (const c of cells(t)) {
+    const dashes = c.replace(/^:|:$/g, "");
+    if (!dashes || !/^-+$/.test(dashes)) return null;
+    out.push(c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "left");
+  }
+  return out;
+}
+
+function markdown(text) {
+  const lines = String(text).replace(/\r\n/g, "\n").split("\n");
+  const html = [];
+  let para = [];
+  const endPara = () => { if (para.length) html.push(`<p>${inline(para.join("\n"))}</p>`); para = []; };
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i], t = line.trim();
+    if (t.startsWith("```")) {
+      endPara(); const code = []; i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) code.push(lines[i++]);
+      html.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`); i++; continue;
+    }
+    if (!t) { endPara(); i++; continue; }
+    const h = /^(#{1,6})(?: +(.*))?$/.exec(t);
+    if (h) {
+      endPara();
+      const level = Math.min(h[1].length + 3, 6);
+      html.push(`<h${level}>${inline((h[2] || "").replace(/[# ]+$/, ""))}</h${level}>`); i++; continue;
+    }
+    const compact = t.replace(/ /g, "");
+    if (compact.length >= 3 && /^(-+|\*+|_+)$/.test(compact)) { endPara(); html.push("<hr>"); i++; continue; }
+    if (t.includes("|") && i + 1 < lines.length && separator(lines[i + 1])) {
+      endPara();
+      const align = separator(lines[i + 1]); const head = cells(t);
+      const n = Math.max(head.length, align.length);
+      const pad = (a, f) => a.length >= n ? a.slice(0, n) : a.concat(Array(n - a.length).fill(f));
+      const al = pad(align, "left");
+      let out = "<div class=\"table-wrap\"><table><thead><tr>" +
+        pad(head, "").map((c, k) => `<th style="text-align:${al[k]}">${inline(c)}</th>`).join("") + "</tr></thead><tbody>";
+      i += 2;
+      while (i < lines.length && lines[i].trim().includes("|")) {
+        out += "<tr>" + pad(cells(lines[i]), "").map((c, k) => `<td style="text-align:${al[k]}">${inline(c)}</td>`).join("") + "</tr>";
+        i++;
+      }
+      html.push(out + "</tbody></table></div>"); continue;
+    }
+    if (listItem(line, i)) {
+      endPara(); const items = [];
+      while (i < lines.length) {
+        const item = listItem(lines[i], i);
+        if (item) items.push(item);
+        else if (items.length && /^[ \t]/.test(lines[i]) && lines[i].trim()) items[items.length - 1].text += " " + lines[i].trim();
+        else if (!lines[i].trim()) {
+          const next = lines.slice(i + 1).find(l => l.trim());
+          if (!next || !listItem(next, 0)) break;
+        } else break;
+        i++;
+      }
+      const bullets = ["●", "○", "■"];
+      html.push("<ul>" + nest(items).map(item => {
+        const m = item.marker;
+        const mark = m.type === "bullet" ? `<span class="mark" style="font-size:0.55em">${bullets[item.indent % 3]}</span>`
+          : m.type === "number" ? `<span class="mark num">${m.value}.</span>`
+          : `<span class="mark"><span class="box${m.done ? " checked" : ""}" role="img" aria-label="${m.done ? "Done" : "Not done"}"></span></span>`;
+        const done = m.type === "task" && m.done ? " done" : "";
+        return `<li class="${done}" style="padding-left:${item.indent * 18}px">${mark}<span class="text">${inline(item.text)}</span></li>`;
+      }).join("") + "</ul>");
+      continue;
+    }
+    if (t.startsWith(">")) {
+      endPara(); const q = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) q.push(lines[i++].trim().slice(1).trim());
+      html.push(`<blockquote>${inline(q.join("\n"))}</blockquote>`); continue;
+    }
+    para.push(line); i++;
+  }
+  endPara();
+  return html.join("");
+}
+
+// ---------------------------------------------------------------------------
+// Loading
+// ---------------------------------------------------------------------------
+
+const app = document.getElementById("app");
+let snapshot = null, updated = null, changeTag = null, checkedAt = 0, selected = 0, timer = null;
+
+function linkInfo() {
+  let id = decodeURIComponent(location.hash.slice(1));
+  let env = "production";
+  if (id.startsWith("dev-")) { env = "development"; id = id.slice(4); }
+  return /^[A-Za-z0-9_-]{4,64}$/.test(id) ? { id, env } : null;
+}
+
+// Looks up the shared record. Returns null if it no longer exists.
+async function lookup({ id, env }, desiredKeys) {
+  const url = `https://api.apple-cloudkit.com/database/1/${CONTAINER}/${env}/public/records/lookup?ckAPIToken=${encodeURIComponent(API_TOKENS[env])}`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain" },
+    body: JSON.stringify({ records: [{ recordName: id }], desiredKeys }),
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const record = ((await response.json()).records || [])[0];
+  if (!record || record.serverErrorCode === "NOT_FOUND") return null;
+  if (record.serverErrorCode) throw new Error(record.serverErrorCode);
+  return record;
+}
+
+// Fetches the board, or returns { unchanged: true } when it hasn't changed
+// since `knownTag`. The first check is a small request without the board
+// itself; the board is downloaded only when its change tag is new.
+async function fetchSnapshot(info, knownTag) {
+  if (knownTag) {
+    const meta = await lookup(info, ["kind"]);
+    if (!meta) return null;
+    if (meta.recordChangeTag === knownTag) return { unchanged: true };
+  }
+  const record = await lookup(info, ["json", "jsonAsset", "kind"]);
+  if (!record) return null;
+  const fields = record.fields || {};
+  let json = fields.json && fields.json.value;
+  if (!json && fields.jsonAsset && fields.jsonAsset.value) {
+    const asset = await fetch(fields.jsonAsset.value.downloadURL.replace("${f}", "board.json"));
+    json = await asset.text();
+  }
+  return {
+    data: JSON.parse(json),
+    tag: record.recordChangeTag,
+    updated: record.modified ? new Date(record.modified.timestamp) : null,
+  };
+}
+
+function nextCheckSeconds() {
+  const quiet = updated ? (Date.now() - updated) / 1000 : 0;
+  return REFRESH_STEPS.find(step => quiet < step.quietFor).every;
+}
+
+async function load(quiet) {
+  const info = linkInfo();
+  if (!info) return message("No board here", "This page shows boards shared from Kan Do!. Check that you have the whole link.");
+  try {
+    checkedAt = Date.now();
+    const result = window.KANDO_TEST_SNAPSHOT
+      ? { data: window.KANDO_TEST_SNAPSHOT, updated: new Date(Date.now() - 120000) }
+      : await fetchSnapshot(info, snapshot ? changeTag : null);
+    if (!result) {
+      snapshot = null; changeTag = null;
+      return message("This link isn't shared anymore", "Whoever shared it has stopped sharing, or deleted it. Ask them for a new link.");
+    }
+    if (result.unchanged) { renderFooter(); return; }
+    changeTag = result.tag;
+    if (snapshot && JSON.stringify(snapshot) === JSON.stringify(result.data)) {
+      updated = result.updated; renderFooter(); return;
+    }
+    snapshot = result.data; updated = result.updated;
+    if (selected >= snapshot.boards.length) selected = 0;
+    render();
+  } catch (error) {
+    if (!quiet || !snapshot) message("Can't load this board", "Check your connection and try again. It refreshes on its own.");
+    console.error(error);
+  } finally {
+    clearTimeout(timer);
+    // A hidden page stops here; becoming visible again starts it back up.
+    timer = setTimeout(() => { if (!document.hidden) load(true); }, nextCheckSeconds() * 1000);
+  }
+}
+
+function message(title, text) {
+  document.title = "Kan Do!";
+  app.innerHTML = `<div class="message"><h1>${esc(title)}</h1><p>${esc(text)}</p></div>
+    <footer>Shared from <strong>Kan Do!</strong></footer>`;
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+function dotStyle(fill) {
+  const s = layer(fill, 1, [themeColor("--page")]);
+  return `background:${s.background}`;
+}
+
+function render() {
+  const s = snapshot;
+  const isKukan = s.kind === "kukan";
+  document.title = `${s.name || (isKukan ? "Kūkan" : "Board")} · Kan Do!`;
+  let html = `<header class="top"><span class="dot" style="${dotStyle(s.fill)}"></span>
+    <h1>${esc(s.name || (isKukan ? "Untitled Kūkan" : "Untitled Board"))}</h1>
+    <span class="badge">View only</span></header>`;
+  if (isKukan) {
+    html += `<nav class="boards" role="tablist" aria-label="Boards">` + s.boards.map((b, k) =>
+      `<button role="tab" aria-selected="${k === selected}" data-board="${k}">
+        <span class="dot" style="${dotStyle(b.fill)}"></span>${esc(b.name || "Untitled Board")}</button>`).join("") + `</nav>`;
+  }
+  const board = s.boards[selected];
+  html += board ? boardHTML(board, isKukan) : `<div class="message"><p>There are no boards in this Kūkan yet.</p></div>`;
+  html += `<footer id="footer"></footer>`;
+  app.innerHTML = html;
+  app.querySelectorAll("nav.boards button").forEach(button => button.addEventListener("click", () => {
+    selected = +button.dataset.board; render();
+  }));
+  renderFooter();
+}
+
+function boardHTML(board, showName) {
+  const page = themeColor("--page");
+  const bg = layer(board.fill, board.background || 0, [page]);
+  const row = themeColor("--row");
+  let html = `<main><div class="board-bg" style="background:${board.background > 0 ? bg.background : "transparent"}"></div>`;
+  if (showName) html += `<h2 class="board-title" style="color:${css(textColor(bg.seen), 0.7)}">${esc(board.name || "Untitled Board")}</h2>`;
+  html += `<div class="lists">`;
+  for (const list of board.lists) {
+    const L = layer(list.fill, list.opacity ?? 1, bg.seen);
+    const ink = textColor(L.seen);
+    html += `<section class="list" style="background:${L.background};color:${css(ink)}">
+      <h2>${esc(list.name || "Untitled List")}<span class="count">${list.cards.length}</span></h2>`;
+    if (!list.cards.length) html += `<div class="empty-list">No cards</div>`;
+    for (const card of list.cards) {
+      const C = layer(card.fill, card.opacity ?? 1, L.seen, row);
+      const cardInk = textColor(C.seen);
+      const plain = (card.fill.colors || []).length === 0;
+      const color = plain && cardInk === INK && !dark.matches ? "var(--text)" : css(cardInk);
+      html += `<article class="card" style="background:${C.background};color:${color};--shadow:${(0.16 * (card.opacity ?? 1) ** 2).toFixed(3)};--checkmark:${cardInk === INK ? "#fff" : "#1C1B1A"}">
+        <h3>${esc(card.title || "Untitled")}</h3>`;
+      if (card.notes && card.notes.trim()) html += `<div class="notes">${markdown(card.notes)}</div>`;
+      if (card.due) html += dueHTML(card.due);
+      html += `</article>`;
+    }
+    html += `</section>`;
+  }
+  return html + `</div></main>`;
+}
+
+function dueHTML(due) {
+  const [y, m, d] = due.split("-").map(Number);
+  const date = new Date(y, m - 1, d);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const overdue = date < today;
+  const label = date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `<span class="due${overdue ? " overdue" : ""}">📅 ${esc(label)}${overdue ? " · Overdue" : ""}</span>`;
+}
+
+function renderFooter() {
+  const footer = document.getElementById("footer");
+  if (!footer) return;
+  let when = "";
+  if (updated) {
+    const minutes = Math.round((Date.now() - updated) / 60000);
+    const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+    when = minutes < 1 ? " · Updated just now"
+      : minutes < 60 ? ` · Updated ${rtf.format(-minutes, "minute")}`
+      : minutes < 1440 ? ` · Updated ${rtf.format(-Math.round(minutes / 60), "hour")}`
+      : ` · Updated ${updated.toLocaleDateString()}`;
+  }
+  footer.innerHTML = `Shared from <strong>Kan Do!</strong>${when}`;
+}
+
+window.addEventListener("hashchange", () => { snapshot = null; changeTag = null; selected = 0; load(); });
+// Coming back to the page checks right away, unless it checked moments ago.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && Date.now() - checkedAt > 15000) load(true);
+});
+dark.addEventListener("change", () => { if (snapshot) render(); });
+load();
+</script>
+</body>
+</html>
